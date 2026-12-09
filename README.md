@@ -10,15 +10,18 @@ See [the Git workflow](docs/version_control_workflow.md).
 
 1. Configure `.env` for MongoDB, Qdrant, and the selected LLM provider.
 2. Start Docker Desktop.
-3. Run `docker compose up -d` from the repository root.
-4. Run `uv sync`.
-5. Run `bun install --frozen-lockfile`.
-6. Run `bun run dev`.
-7. Open [the chat UI](http://127.0.0.1:5173/).
+3. Run `uv sync`.
+4. Run `bun install --frozen-lockfile`.
+5. Run `make start` from the repository root.
+6. Open [the chat UI](http://127.0.0.1:5173/).
 
-The launcher starts the API on port 8000 and Vite on port 5173.
-A frontend startup failure stops both processes.
-If Vite is missing, install the workspace dependencies again.
+`make start` starts MongoDB and Qdrant only when they are not running. It waits
+for both services before it runs the API and web app together. It checks ports
+8000 and 5173 and stops with an error if either port is in use.
+Press Ctrl-C to stop the app. MongoDB and Qdrant keep running.
+Use `make status` to check services, `make logs` to follow their logs, and
+`make stop` to stop them. `make stop` keeps containers and data volumes.
+Run `make help` to show these commands. `make run` is an alias for `make start`.
 The provider default is `openrouter/free`.
 Set its API key or configure another supported provider.
 
