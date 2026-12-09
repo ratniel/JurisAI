@@ -2,22 +2,18 @@ import unittest
 
 from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
 
-from src.api.error_logging import error_summary, redact_error_text, safe_error_diagnostics
+from src.api.error_logging import error_summary, safe_error_diagnostics
 
 
 class ErrorLoggingTests(unittest.TestCase):
-    def test_redact_credentials_from_exception_text(self) -> None:
-        text = "mongodb://alice:s3cret@db.example/app?token=abc123 password=plain-text"
+    def test_diagnostics_never_include_exception_text(self) -> None:
+        error = ServerSelectionTimeoutError(
+            "mongodb://alice:s3cret@db.example/app?token=abc123 password=plain-text"
+        )
 
-        redacted = redact_error_text(text)
+        diagnostics = safe_error_diagnostics(error)
 
-        self.assertNotIn("s3cret", redacted)
-        self.assertNotIn("abc123", redacted)
-        self.assertNotIn("plain-text", redacted)
-        self.assertIn("mongodb://[REDACTED]@db.example/app", redacted)
-
-        error_text = str(ServerSelectionTimeoutError(text))
-        diagnostics = safe_error_diagnostics(ServerSelectionTimeoutError(error_text))
+        self.assertIn("ServerSelectionTimeoutError", diagnostics)
         self.assertNotIn("s3cret", diagnostics)
         self.assertNotIn("abc123", diagnostics)
         self.assertNotIn("plain-text", diagnostics)

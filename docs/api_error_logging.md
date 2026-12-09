@@ -8,8 +8,7 @@ MongoDB authentication failures ask you to check the configured credentials.
 Other startup failures use an initialization summary.
 
 Diagnostics include the exception type and safe stack frame names.
-MongoDB exception text is redacted before it is logged.
-Other exception text is not logged because it can contain chat content.
+The API does not log exception text because it can contain credentials or chat content.
 Background failures keep the run ID and session ID.
 Request failures keep a safe `X-Request-ID` value when the caller sends one.
 The API saves and streams the safe summary for failed runs.
