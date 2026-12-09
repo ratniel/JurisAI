@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from src.agentic.models import (
@@ -11,6 +12,7 @@ from src.agentic.models import (
 )
 from src.agentic.workflow import BasicAgenticWorkflow
 from src.api.repository import ChatRepository
+from src.api.error_logging import error_summary, safe_error_diagnostics
 from src.api.schemas import (
     ChatMessageRecord,
     ChatRunRecord,
@@ -18,6 +20,8 @@ from src.api.schemas import (
     StreamEventEnvelope,
     utc_now,
 )
+
+LOGGER = logging.getLogger("uvicorn.error")
 
 
 class ChatRunState:
@@ -100,20 +104,18 @@ class ChatRuntimeManager:
         run: ChatRunRecord,
     ) -> None:
         run_state = self._active_runs[run.run_id]
-        await self._repository.mark_run_running(run.run_id)
-        workflow = BasicAgenticWorkflow()
-
-        await self._publish(
-            run_state,
-            StreamEventEnvelope(
-                event_type="run_started",
-                run_id=run.run_id,
-                session_id=session.session_id,
-                data={"message": run.user_message},
-            ),
-        )
-
         try:
+            await self._repository.mark_run_running(run.run_id)
+            workflow = BasicAgenticWorkflow()
+            await self._publish(
+                run_state,
+                StreamEventEnvelope(
+                    event_type="run_started",
+                    run_id=run.run_id,
+                    session_id=session.session_id,
+                    data={"message": run.user_message},
+                ),
+            )
             handler = workflow.run(
                 user_message=run.user_message,
                 session_snapshot=session.session_snapshot.model_dump(
@@ -176,16 +178,32 @@ class ChatRuntimeManager:
             run.events = run_state.events
             await self._repository.mark_run_completed(run.run_id, run)
         except Exception as exc:  # noqa: BLE001
-            await self._repository.mark_run_failed(run.run_id, error=str(exc))
-            await self._publish(
-                run_state,
-                StreamEventEnvelope(
-                    event_type="run_failed",
-                    run_id=run.run_id,
-                    session_id=session.session_id,
-                    data={"error": str(exc)},
-                ),
+            summary = error_summary(exc)
+            LOGGER.error(
+                "Background chat workflow failed run_id=%s session_id=%s: %s %s",
+                run.run_id,
+                session.session_id,
+                summary,
+                safe_error_diagnostics(exc),
             )
+            try:
+                await self._repository.mark_run_failed(run.run_id, error=summary)
+                await self._publish(
+                    run_state,
+                    StreamEventEnvelope(
+                        event_type="run_failed",
+                        run_id=run.run_id,
+                        session_id=session.session_id,
+                        data={"error": summary},
+                    ),
+                )
+            except Exception as reporting_error:  # noqa: BLE001
+                LOGGER.error(
+                    "Could not persist or publish failed run run_id=%s session_id=%s: %s",
+                    run.run_id,
+                    session.session_id,
+                    safe_error_diagnostics(reporting_error),
+                )
         finally:
             await run_state.finish()
 

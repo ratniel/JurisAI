@@ -19,6 +19,7 @@ See [the Git workflow](docs/version_control_workflow.md).
 The launcher starts the API on port 8000 and Vite on port 5173.
 A frontend startup failure stops both processes.
 If Vite is missing, install the workspace dependencies again.
+See [API error logging](docs/api_error_logging.md) for startup and runtime diagnostics.
 The provider default is `openrouter/free`.
 Set its API key or configure another supported provider.
 

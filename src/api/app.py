@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pymongo import AsyncMongoClient
+from starlette.responses import Response
 
+from src.api.error_logging import error_summary, safe_error_diagnostics
 from src.api.repository import ChatRepository
 from src.api.runtime import ChatRuntimeManager
 from src.api.schemas import (
@@ -38,21 +41,35 @@ def format_sse_event(event: StreamEventEnvelope) -> str:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    tracing_status = configure_phoenix_tracing()
-    app.state.tracing_status = tracing_status
-    LOGGER.info("[tracing] %s", tracing_status.detail)
+    mongo_client = None
+    try:
+        tracing_status = configure_phoenix_tracing()
+        app.state.tracing_status = tracing_status
+        LOGGER.info("[tracing] enabled=%s", tracing_status.enabled)
+        mongo_client = AsyncMongoClient(settings.mongodb_uri)
+        repository = ChatRepository(mongo_client)
+        await repository.initialize()
+        app.state.mongo_client = mongo_client
+        app.state.chat_repository = repository
+        app.state.chat_runtime = ChatRuntimeManager(repository)
+    except Exception as exc:
+        LOGGER.error("%s %s", error_summary(exc, startup=True), safe_error_diagnostics(exc))
+        if mongo_client is not None:
+            try:
+                await mongo_client.close()
+            except Exception as cleanup_error:
+                LOGGER.error(
+                    "MongoDB cleanup after startup failure failed: %s",
+                    safe_error_diagnostics(cleanup_error),
+                )
+        raise RuntimeError("Chat API startup failed; see safe server diagnostics.") from None
 
-    mongo_client: AsyncMongoClient[dict] = AsyncMongoClient(settings.mongodb_uri)
-    repository = ChatRepository(mongo_client)
-    await repository.initialize()
-    app.state.mongo_client = mongo_client
-    app.state.chat_repository = repository
-    app.state.chat_runtime = ChatRuntimeManager(repository)
     try:
         yield
     finally:
         flush_phoenix_tracing()
-        await mongo_client.close()
+        if mongo_client is not None:
+            await mongo_client.close()
 
 
 def create_app() -> FastAPI:
@@ -68,6 +85,26 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def log_unexpected_request_error(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        try:
+            return await call_next(request)
+        except Exception as exc:
+            request_id = re.sub(
+                r"[^A-Za-z0-9._:-]", "", request.headers.get("x-request-id", "")
+            )[:100]
+            LOGGER.error(
+                "Unexpected API failure method=%s request_id=%s: %s %s",
+                request.method,
+                request_id or "unavailable",
+                error_summary(exc),
+                safe_error_diagnostics(exc),
+            )
+        return JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
 
     @app.get("/api/health")
     async def healthcheck() -> dict[str, str]:
@@ -140,8 +177,17 @@ def create_app() -> FastAPI:
                 return
 
             index = 0
-            async for event in run_state.iter_from(index):
-                yield format_sse_event(event)
+            try:
+                async for event in run_state.iter_from(index):
+                    yield format_sse_event(event)
+            except Exception as exc:
+                LOGGER.error(
+                    "Chat event stream failed run_id=%s session_id=%s: %s %s",
+                    run_id,
+                    session_id,
+                    error_summary(exc),
+                    safe_error_diagnostics(exc),
+                )
 
         return StreamingResponse(
             event_iterator(),
